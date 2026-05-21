@@ -53,24 +53,32 @@ let rails, entities, nextRowEntities, minerEffects, player;
 let scrollProgress = 0;
 const scrollDuration = 2000;
 
+// Bağımsız akacak altınlar ve otomatik akış zamanlayıcısı
+let collectedGolds = [];
+let goldMoveTimer = 0;
+const goldMoveInterval = 200; // Altınların rayda kare değiştirme hızı (milisaniye)
+
 function initGame() {
     score = 0;
     gameOver = false;
     scrollProgress = 0;
+    goldMoveTimer = 0;
     minerEffects = [];
+    collectedGolds = []; 
     rails = Array.from({ length: gridSize }, () => Array(gridSize).fill(null));
     entities = Array.from({ length: gridSize }, () => Array(gridSize).fill(ENTITY.NONE));
     nextRowEntities = Array(gridSize).fill(ENTITY.NONE);
     
     player = { x: Math.floor(gridSize / 2), y: gridSize - 2, angle: 0 };
     rails[player.x][player.y] = { up: false, right: false, down: false, left: false };
-    
+
     for (let y = 0; y < gridSize - 1; y++) {
         for (let x = 0; x < gridSize; x++) {
             const r = Math.random();
             if (r < 0.15) entities[x][y] = ENTITY.ROCK;
             else if (r < 0.20) entities[x][y] = ENTITY.GOLD;
             else if (r < 0.25) entities[x][y] = ENTITY.BOMB;
+            else if (r < 0.30) entities[x][y] = ENTITY.MINER;
         }
     }
     prepareNextRow();
@@ -91,6 +99,7 @@ function prepareNextRow() {
         if (r < 0.15) nextRowEntities[x] = ENTITY.ROCK;
         else if (r < 0.22) nextRowEntities[x] = ENTITY.GOLD;
         else if (r < 0.28) nextRowEntities[x] = ENTITY.BOMB;
+        else if (r < 0.34) nextRowEntities[x] = ENTITY.MINER; 
         else nextRowEntities[x] = ENTITY.NONE;
     }
 }
@@ -102,7 +111,6 @@ function checkRockBreak() {
     const visited = Array.from({ length: gridSize }, () => Array(gridSize).fill(false));
     const queue = [];
 
-    // Kenar hücreleri queue'ya ekle
     for (let x = 0; x < gridSize; x++) {
         queue.push([x, 0], [x, gridSize - 1]);
     }
@@ -135,7 +143,6 @@ function checkRockBreak() {
 
     for (let x = 0; x < gridSize; x++) {
         for (let y = 0; y < gridSize; y++) {
-            // Eğer kenardan ulaşılamayan bir alandaysa ve kaya ise patlat
             if (!visited[x][y] && entities[x][y] === ENTITY.ROCK) {
                 explosionSound.currentTime = 0;
                 explosionSound.play();
@@ -164,13 +171,13 @@ function explode(tx, ty) {
                 if (target !== ENTITY.NONE) {
                     minerEffects.push({ x: nx, y: ny, life: 600, isExplosion: true });
                     if (target === ENTITY.ROCK) {
-                        score++;
+                        score += 1;
                         entities[nx][ny] = ENTITY.NONE;
                     } else if (target === ENTITY.GOLD) {
                         entities[nx][ny] = ENTITY.NONE;
                     } else if (target === ENTITY.BOMB) {
                         entities[nx][ny] = ENTITY.NONE;
-                        explode(nx, ny); // Zincirleme
+                        explode(nx, ny);
                     }
                 }
             }
@@ -179,7 +186,7 @@ function explode(tx, ty) {
 }
 
 // =====================
-// HAREKET
+// HAREKET KONTROLÜ
 // =====================
 window.addEventListener("keydown", (e) => {
     if (!gameStarted || gameOver || !canMove) return;
@@ -220,13 +227,78 @@ window.addEventListener("keydown", (e) => {
     if (entities[player.x][player.y] === ENTITY.GOLD) {
         goldSound.currentTime = 0; goldSound.play();
         entities[player.x][player.y] = ENTITY.NONE; 
-        score++;
+        score += 1;
+        
+        collectedGolds.push({
+            x: px,
+            y: py,
+            drawX: px,
+            drawY: py,
+            lastX: px,
+            lastY: py,
+            rewardedMiners: []
+        });
     }
-    
-    checkRockBreak(); // Kaya patlatma kontrolünü geri ekledim
+
+    checkGoldNearMiners();
+    checkRockBreak();
 });
 
 window.addEventListener("keyup", () => canMove = true);
+
+// AKIŞ MANTIĞI: Altınlar sadece rayları takip ederek doğrudan aşağı/yanlara akar
+function moveGoldsOnRails() {
+    for (let i = collectedGolds.length - 1; i >= 0; i--) {
+        let gold = collectedGolds[i];
+        let currentRail = rails[gold.x][gold.y];
+        
+        if (!currentRail) continue;
+
+        let nextPos = null;
+
+        if (currentRail.down && gold.y < gridSize - 1 && rails[gold.x][gold.y + 1]?.up) {
+            nextPos = { x: gold.x, y: gold.y + 1 };
+        } 
+        else if (currentRail.right && gold.x < gridSize - 1 && rails[gold.x + 1][gold.y]?.left && (gold.x + 1 !== gold.lastX)) {
+            nextPos = { x: gold.x + 1, y: gold.y };
+        } 
+        else if (currentRail.left && gold.x > 0 && rails[gold.x - 1][gold.y]?.right && (gold.x - 1 !== gold.lastX)) {
+            nextPos = { x: gold.x - 1, y: gold.y };
+        }
+
+        if (nextPos) {
+            gold.lastX = gold.x;
+            gold.lastY = gold.y;
+            gold.x = nextPos.x;
+            gold.y = nextPos.y;
+        }
+    }
+    checkGoldNearMiners();
+}
+
+// ÖZELLİK: Altınlar madencinin yanından geçerken doğrudan +1 puan ekler
+function checkGoldNearMiners() {
+    for (let x = 0; x < gridSize; x++) {
+        for (let y = 0; y < gridSize; y++) {
+            if (entities[x][y] === ENTITY.MINER) {
+                collectedGolds.forEach(gold => {
+                    const dx = Math.abs(gold.x - x);
+                    const dy = Math.abs(gold.y - y);
+                    if ((dx === 0 && dy === 1) || (dx === 1 && dy === 0)) {
+                        const minerId = `${x},${y}`;
+                        // Eğer bu altın o madenciden daha önce bonus almadıysa +1 puan ekle
+                        if (!gold.rewardedMiners.includes(minerId)) {
+                            gold.rewardedMiners.push(minerId);
+                            score += 1; // Doğrudan +1 puan ekleniyor
+                            goldSound.currentTime = 0; goldSound.play();
+                            minerEffects.push({ x: x, y: y, life: 400, isExplosion: false });
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
 
 function endGame() {
     crashSound.play();
@@ -236,9 +308,25 @@ function endGame() {
     menuContent.innerHTML = `<h1>ÖLDÜN!</h1><p style="font-size:24px">Skor: ${score}</p><button onclick="location.reload()">TEKRAR DENE</button>`;
 }
 
+// =====================
+// HARİTA VE AKIŞ GÜNCELLEME
+// =====================
 function update(dt) {
     if (!gameStarted || gameOver) return;
+    
+    goldMoveTimer += dt;
+    if (goldMoveTimer >= goldMoveInterval) {
+        moveGoldsOnRails();
+        goldMoveTimer = 0;
+    }
+
+    collectedGolds.forEach(gold => {
+        gold.drawX += (gold.x - gold.drawX) * 0.15;
+        gold.drawY += (gold.y - gold.drawY) * 0.15;
+    });
+
     scrollProgress += dt / scrollDuration;
+    
     if (scrollProgress >= 1) {
         for (let x = 0; x < gridSize; x++) {
             for (let y = gridSize - 1; y > 0; y--) {
@@ -250,15 +338,28 @@ function update(dt) {
         }
         prepareNextRow();
         player.y++;
+        
+        collectedGolds.forEach(gold => {
+            gold.y++;
+            gold.drawY++; 
+            gold.lastY++;
+        });
+        
         if (player.y >= gridSize) endGame();
         scrollProgress = 0;
-        checkRockBreak(); // Kayma sonrası da kontrol et
+        checkRockBreak();
     }
+    
+    collectedGolds = collectedGolds.filter(gold => gold.y < gridSize - 1);
+
     minerEffects.forEach(e => e.life -= dt);
     minerEffects = minerEffects.filter(e => e.life > 0);
     moveSoundCooldown -= dt;
 }
 
+// =====================
+// RENDERING (ÇİZİM)
+// =====================
 function draw() {
     if (!ready) return;
     const tile = Math.min(canvas.width, canvas.height) / gridSize;
@@ -282,6 +383,10 @@ function draw() {
                 if (item === ENTITY.BOMB) ctx.drawImage(images.bomb, px, py, tile, tile);
                 if (item === ENTITY.GOLD) ctx.drawImage(images.gold, px, py, tile, tile);
                 
+                if (item === ENTITY.MINER) {
+                    ctx.drawImage(images.miner, px - (tile * 0.5) / 2, py - (tile * 0.5) / 2, tile * 0.5, tile * 0.5);
+                }
+                
                 if (y >= 0 && rails[x][y]) {
                     const r = rails[x][y];
                     let img = null;
@@ -295,6 +400,14 @@ function draw() {
                 }
             }
         }
+
+        collectedGolds.forEach(gold => {
+            if (gold.y >= 0 && gold.y < gridSize) {
+                const goldX = offX + gold.drawX * tile;
+                const goldY = baseY + gold.drawY * tile + scrollY;
+                ctx.drawImage(images.gold, goldX, goldY, tile, tile);
+            }
+        });
 
         minerEffects.forEach(e => {
             const t = e.life / 600;
@@ -313,6 +426,7 @@ function draw() {
         ctx.drawImage(images.player, -tile/2, -tile/2, tile, tile);
         ctx.restore();
 
+        // ARAYÜZ ÇİZİMİ
         ctx.fillStyle = "white";
         ctx.font = "bold 24px Arial";
         ctx.textAlign = "left";
